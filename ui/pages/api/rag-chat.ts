@@ -1,4 +1,5 @@
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE } from '@/utils/app/const';
+import { formatRagSources } from '@/utils/server/rag';
 import { OpenAIError, OpenAIStream } from '@/utils/server';
 import { codeBlock, oneLine } from 'common-tags'
 
@@ -29,13 +30,11 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
+    const formattedSources = formatRagSources(data);
 
-    console.log(result);
+    console.log(formattedSources);
 
-    return result;
+    return formattedSources;
 
   } catch (error) {
     console.error('Error fetching and formatting documents:', error);
@@ -75,7 +74,7 @@ const handler = async (req: Request): Promise<Response> => {
     `}
     
     ${oneLine`
-      Always include citations from the documentation.
+      Always cite claims with the bracketed source ids from the documentation.
     `}
   `;
 
@@ -107,7 +106,7 @@ const handler = async (req: Request): Promise<Response> => {
       {
         role: "user",
         content: codeBlock`
-          Here is the relevant documentation:
+          Here are the retrieved scientific sources:
           ${relevantDocuments}
         `,
       },
@@ -130,7 +129,7 @@ const handler = async (req: Request): Promise<Response> => {
             - Prefer splitting your response into multiple paragraphs.
           `}
           ${oneLine`
-            - Output as markdown with citations based on the documentation.
+            - Output as markdown with citations like [S1] or [S2] for every factual claim based on the retrieved sources.
           `}
         `,
       },
