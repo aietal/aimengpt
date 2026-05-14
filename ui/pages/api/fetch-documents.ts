@@ -3,11 +3,16 @@ import { ChromaClient, TransformersEmbeddingFunction } from "chromadb";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
+    if (req.method !== 'POST') {
+      return res.status(405).end();
+    }
+
     const client = new ChromaClient({
-      path: "http://chroma-server:8000",
+      path: process.env.CHROMA_PATH || "http://chroma-server:8000",
     });
 
     const query = req.body.input;
+    const nResults = Number(req.body.nResults || process.env.RAG_TOP_K || 6);
 
     const embedder = new TransformersEmbeddingFunction();
 
@@ -15,8 +20,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   // query the collection
   const results = await collection.query({
-      nResults: 4, 
-      queryTexts: [query]
+      nResults,
+      queryTexts: [query],
+      include: ["documents", "metadatas", "distances"],
   }) 
 
     res.status(200).json(results);
