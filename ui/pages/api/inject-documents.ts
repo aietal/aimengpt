@@ -5,6 +5,8 @@ import { IncomingForm } from 'formidable';
 import { PDFLoader } from 'langchain/document_loaders/fs/pdf';
 import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
 
+import { extractScientificMetadata } from '@/utils/server/scientific-rag';
+
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -33,7 +35,13 @@ export default async function handler(
         path: process.env.CHROMA_PATH || 'http://chroma-server:8000',
       });
 
-      const loader = new PDFLoader(files.pdf[0].filepath);
+      const uploadedPdf = Array.isArray(files.pdf) ? files.pdf[0] : files.pdf;
+
+      if (!uploadedPdf) {
+        return res.status(400).json({ error: 'A PDF file is required' });
+      }
+
+      const loader = new PDFLoader(uploadedPdf.filepath);
 
       const originalDocs = await loader.load();
 
@@ -80,22 +88,18 @@ function processDocuments(docs: any) {
   const metadatas = [];
   const documentContents = [];
 
-  for (const document of docs) {
+  for (const [chunkIndex, document] of docs.entries()) {
     // Generate an ID for each document, or use some existing unique identifier
     const id = uuidv4();
     ids.push(id);
 
     const fallbackTitle = path.basename(document.metadata.source);
-    const titleFromMetadata = document.metadata.pdf.info.Title;
-
-    const title = titleFromMetadata && titleFromMetadata.length > 0 ? titleFromMetadata : fallbackTitle;
-
-  
-    const metadata = {
-      title: title,
-      page: document.metadata.loc.pageNumber, // Define this function to extract chapter info
-      source: document.metadata.source, // Define this function to extract verse info
-    };
+    const metadata = extractScientificMetadata(
+      document.pageContent,
+      document.metadata,
+      fallbackTitle,
+      chunkIndex,
+    );
     metadatas.push(metadata);
 
     // Add the page content to the documents array

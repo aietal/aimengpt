@@ -3,6 +3,7 @@ import { OpenAIError, OpenAIStream } from '@/utils/server';
 import { codeBlock, oneLine } from 'common-tags'
 
 import { ChatBody, Message } from '@/types/chat';
+import { formatRetrievedDocuments } from '@/utils/server/scientific-rag';
 
 // @ts-expect-error
 import wasm from '../../node_modules/@dqbd/tiktoken/lite/tiktoken_bg.wasm?module';
@@ -29,9 +30,7 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
+    const result = formatRetrievedDocuments(data);
 
     console.log(result);
 
@@ -75,7 +74,8 @@ const handler = async (req: Request): Promise<Response> => {
     `}
     
     ${oneLine`
-      Always include citations from the documentation.
+      Always include citations using the bracketed source IDs, for example [S1].
+      For scientific claims, prefer sources with page, DOI, year, or author metadata.
     `}
   `;
 
@@ -107,7 +107,7 @@ const handler = async (req: Request): Promise<Response> => {
       {
         role: "user",
         content: codeBlock`
-          Here is the relevant documentation:
+          Here are the retrieved scientific sources:
           ${relevantDocuments}
         `,
       },
@@ -130,7 +130,8 @@ const handler = async (req: Request): Promise<Response> => {
             - Prefer splitting your response into multiple paragraphs.
           `}
           ${oneLine`
-            - Output as markdown with citations based on the documentation.
+            - Output as markdown with citations based on the bracketed source IDs.
+            - Cite every factual claim with one or more source IDs such as [S1].
           `}
         `,
       },
