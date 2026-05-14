@@ -29,8 +29,16 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
+    const { formatRetrievedDocument } = require('@/utils/server/scientific-rag');
+    
+    const result = data.documents[0].map((content: string, index: number) => {
+      return formatRetrievedDocument({
+        content,
+        metadata: data.metadatas[0][index],
+        distance: data.distances?.[0]?.[index],
+        rerankScore: data.rerankScores?.[0]?.[index],
+        index,
+      }) + '\\n\\n';
     }).join('');
 
     console.log(result);
@@ -107,7 +115,7 @@ const handler = async (req: Request): Promise<Response> => {
       {
         role: "user",
         content: codeBlock`
-          Here is the relevant documentation:
+          Here is the relevant documentation with scientific citations and relevance scores:
           ${relevantDocuments}
         `,
       },
@@ -130,7 +138,10 @@ const handler = async (req: Request): Promise<Response> => {
             - Prefer splitting your response into multiple paragraphs.
           `}
           ${oneLine`
-            - Output as markdown with citations based on the documentation.
+            - You MUST cite your sources exactly using the provided bracket format, e.g. [paper-title:pX:cY].
+          `}
+          ${oneLine`
+            - Pay attention to the Relevance Score and Section metadata. Give priority to context with higher scores.
           `}
         `,
       },

@@ -3,10 +3,14 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { ChromaClient, TransformersEmbeddingFunction } from 'chromadb';
 import { IncomingForm } from 'formidable';
 import { PDFLoader } from 'langchain/document_loaders/fs/pdf';
-import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
+import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter';
 
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
+import {
+  buildScientificMetadata,
+  SCIENTIFIC_TEXT_SEPARATORS,
+} from '@/utils/server/scientific-rag';
 
 export const config = {
   api: {
@@ -37,18 +41,22 @@ export default async function handler(
 
       const originalDocs = await loader.load();
 
-      console.log(JSON.stringify(originalDocs));
-
+      console.log('Original docs loaded:', originalDocs.length);
 
       const splitter = new RecursiveCharacterTextSplitter({
         chunkSize: 500,
         chunkOverlap: 100,
-      });      
+        separators: SCIENTIFIC_TEXT_SEPARATORS,
+      });
 
       const docs = await splitter.splitDocuments(originalDocs);
- 
+
+      // Extract filename for fallback title
+      const originalFileName = Array.isArray(files.pdf) ? files.pdf[0].originalFilename : (files.pdf as any).originalFilename;
+      const fallbackTitle = originalFileName || path.basename(files.pdf[0].filepath);
+
       // Process the documents and perform other logic
-      const { ids, metadatas, documentContents } = processDocuments(docs);
+      const { ids, metadatas, documentContents } = processDocuments(docs, fallbackTitle);
 
       const embedder = new TransformersEmbeddingFunction();
       const collection = await client.getOrCreateCollection({
@@ -75,28 +83,33 @@ export default async function handler(
   }
 }
 
-function processDocuments(docs: any) {
+function processDocuments(docs: any[], fallbackTitle: string) {
   const ids = [];
   const metadatas = [];
   const documentContents = [];
 
-  for (const document of docs) {
+  for (let i = 0; i < docs.length; i++) {
+    const document = docs[i];
+    
     // Generate an ID for each document, or use some existing unique identifier
     const id = uuidv4();
     ids.push(id);
 
-    const fallbackTitle = path.basename(document.metadata.source);
-    const titleFromMetadata = document.metadata.pdf.info.Title;
+    // Build rich scientific metadata
+    const metadata = buildScientificMetadata(document, fallbackTitle, i);
+    
+    // Ensure ChromaDB only receives supported metadata types (string, boolean, number)
+    // We convert everything to strings/numbers
+    const safeMetadata: any = {};
+    for (const [key, value] of Object.entries(metadata)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        safeMetadata[key] = value;
+      } else if (value !== undefined && value !== null) {
+        safeMetadata[key] = String(value);
+      }
+    }
 
-    const title = titleFromMetadata && titleFromMetadata.length > 0 ? titleFromMetadata : fallbackTitle;
-
-  
-    const metadata = {
-      title: title,
-      page: document.metadata.loc.pageNumber, // Define this function to extract chapter info
-      source: document.metadata.source, // Define this function to extract verse info
-    };
-    metadatas.push(metadata);
+    metadatas.push(safeMetadata);
 
     // Add the page content to the documents array
     documentContents.push(document.pageContent);
