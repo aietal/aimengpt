@@ -1,23 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { ChromaClient, TransformersEmbeddingFunction } from "chromadb";
+
+import { queryRelevantDocuments } from '@/utils/server/rag-documents';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    const client = new ChromaClient({
-      path: "http://chroma-server:8000",
-    });
-
     const query = req.body.input;
-
-    const embedder = new TransformersEmbeddingFunction();
-
-    const collection = await client.getOrCreateCollection({ name: "default-collection", embeddingFunction: embedder });
-
-  // query the collection
-  const results = await collection.query({
-      nResults: 4, 
-      queryTexts: [query]
-  }) 
+    const results = await queryRelevantDocuments(query);
 
     res.status(200).json(results);
   } catch (error) {
