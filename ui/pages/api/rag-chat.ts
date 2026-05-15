@@ -1,6 +1,5 @@
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE } from '@/utils/app/const';
 import { OpenAIError, OpenAIStream } from '@/utils/server';
-import { codeBlock, oneLine } from 'common-tags'
 
 import { ChatBody, Message } from '@/types/chat';
 
@@ -9,46 +8,39 @@ import wasm from '../../node_modules/@dqbd/tiktoken/lite/tiktoken_bg.wasm?module
 
 import tiktokenModel from '@dqbd/tiktoken/encoders/cl100k_base.json';
 import { Tiktoken, init } from '@dqbd/tiktoken/lite/init';
+import { codeBlock, oneLine } from 'common-tags';
 
 export const config = {
   runtime: 'edge',
 };
 
-// Function to fetch and format documents
-async function fetchAndFormatDocuments(lastMessageContent: string) {
+async function fetchFormattedContext(
+  baseUrl: string,
+  path: string,
+  input: string,
+  body: Record<string, unknown> = {},
+) {
   try {
-    console.log("fetching documents")
-    const response = await fetch('http://localhost:3000/api/fetch-documents', {
+    const response = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: lastMessageContent }),
+      body: JSON.stringify({ input, ...body }),
     });
-    
+
     if (!response.ok) {
-      throw new Error(`Error fetching documents: ${response.statusText}`);
+      console.warn(`Skipping ${path}: ${response.statusText}`);
+      return '';
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
-
-    console.log(result);
-
-    return result;
-
+    return typeof data.formatted === 'string' ? data.formatted : '';
   } catch (error) {
-    console.error('Error fetching and formatting documents:', error);
-    throw error; // You may want to throw a more specific error object here
+    console.warn(`Skipping ${path}:`, error);
+    return '';
   }
 }
 
-
-
-
-
 const handler = async (req: Request): Promise<Response> => {
-
   try {
     const { model, messages, key, prompt, temperature } =
       (await req.json()) as ChatBody;
@@ -84,9 +76,36 @@ const handler = async (req: Request): Promise<Response> => {
     }
 
     const lastMessage = messages[messages.length - 1];
+    const baseUrl = new URL(req.url).origin;
 
-    const relevantDocuments = await fetchAndFormatDocuments(lastMessage.content);
-    
+    const [localDocuments, researchPapers] = await Promise.all([
+      fetchFormattedContext(
+        baseUrl,
+        '/api/fetch-documents',
+        lastMessage.content,
+        {
+          nResults: 6,
+        },
+      ),
+      fetchFormattedContext(
+        baseUrl,
+        '/api/fetch-research',
+        lastMessage.content,
+        {
+          limit: 4,
+        },
+      ),
+    ]);
+
+    const evidenceBlocks = [
+      localDocuments
+        ? `LOCAL DOCUMENT SOURCES\n${localDocuments}`
+        : 'LOCAL DOCUMENT SOURCES\nNo matching local documents were retrieved.',
+      researchPapers
+        ? `EXTERNAL RESEARCH SOURCES\n${researchPapers}`
+        : 'EXTERNAL RESEARCH SOURCES\nNo matching external research papers were retrieved.',
+    ].join('\n\n');
+
     let temperatureToUse = temperature;
     if (temperatureToUse == null) {
       temperatureToUse = DEFAULT_TEMPERATURE;
@@ -97,22 +116,20 @@ const handler = async (req: Request): Promise<Response> => {
     let tokenCount = prompt_tokens.length;
     let messagesToSend: Message[] = [];
 
-
     encoding.free();
 
     console.log(model, promptToSend, temperatureToUse, key, messagesToSend);
 
-  
-  messagesToSend = [
+    messagesToSend = [
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
-          Here is the relevant documentation:
-          ${relevantDocuments}
+          Here is the available scientific evidence:
+          ${evidenceBlocks}
         `,
       },
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
           ${oneLine`
             Answer my next question using only the above documentation.
@@ -120,6 +137,14 @@ const handler = async (req: Request): Promise<Response> => {
           `}
           ${oneLine`
             - Do not make up answers that are not provided in the documentation.
+          `}
+          ${oneLine`
+            - Cite local documents with their [citation key] and cite research
+            papers with their [paper:*] key.
+          `}
+          ${oneLine`
+            - Prefer local uploaded documents when they directly answer the
+            question; use external papers only to add research context.
           `}
           ${oneLine`
             - If you are unsure and the answer is not explicitly written
@@ -135,14 +160,13 @@ const handler = async (req: Request): Promise<Response> => {
         `,
       },
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
           Here is my question:
           ${oneLine`${lastMessage.content}`}
       `,
       },
-    ]
-
+    ];
 
     const stream = await OpenAIStream(
       model,
