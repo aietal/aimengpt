@@ -14,38 +14,14 @@ export const config = {
   runtime: 'edge',
 };
 
-// Function to fetch and format documents
-async function fetchAndFormatDocuments(lastMessageContent: string) {
-  try {
-    console.log("fetching documents")
-    const response = await fetch('http://localhost:3000/api/fetch-documents', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: lastMessageContent }),
-    });
-    
-    if (!response.ok) {
-      throw new Error(`Error fetching documents: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
-
-    console.log(result);
-
-    return result;
-
-  } catch (error) {
-    console.error('Error fetching and formatting documents:', error);
-    throw error; // You may want to throw a more specific error object here
-  }
+// Build the internal fetch-documents URL from the active request origin so that
+// hosted, proxied, Docker, and non-localhost deployments use the right host.
+function buildFetchDocumentsUrl(req: Request): string {
+  const origin = req.headers.get('origin') || req.headers.get('x-forwarded-host') || 'http://localhost:3000';
+  // If origin already contains a protocol, use it; otherwise prepend https
+  const base = origin.startsWith('http') ? origin : `https://${origin}`;
+  return `${base.replace(/\/$/, '')}/api/fetch-documents`;
 }
-
-
-
-
 
 const handler = async (req: Request): Promise<Response> => {
 
@@ -85,7 +61,39 @@ const handler = async (req: Request): Promise<Response> => {
 
     const lastMessage = messages[messages.length - 1];
 
-    const relevantDocuments = await fetchAndFormatDocuments(lastMessage.content);
+    // Fetch and prepare documents using the shared pipeline
+    const fetchDocumentsUrl = buildFetchDocumentsUrl(req);
+    let relevantDocuments = '';
+
+    try {
+      const response = await fetch(fetchDocumentsUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: lastMessage.content, nResults: 8 }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        // Use the pre-prepared context when available (fetch-documents >= v2),
+        // otherwise fall back to formatting the raw arrays inline.
+        if (data._prepared) {
+          relevantDocuments = data._prepared.context;
+        } else if (data.metadatas?.[0] && data.documents?.[0]) {
+          relevantDocuments = data.metadatas[0]
+            .map((metadata: any, index: number) => {
+              const title = metadata?.title ?? 'Untitled';
+              const page = metadata?.page != null ? `, Page: ${metadata.page}` : '';
+              const content = data.documents[0][index] ?? '';
+              return `Source ${index + 1}) Title: ${title}${page}, Content: ${content}\n`;
+            })
+            .join('');
+        }
+      } else {
+        console.error(`fetch-documents returned ${response.status}: ${response.statusText}`);
+      }
+    } catch (fetchError) {
+      console.error('Error fetching documents:', fetchError);
+    }
     
     let temperatureToUse = temperature;
     if (temperatureToUse == null) {
@@ -108,7 +116,7 @@ const handler = async (req: Request): Promise<Response> => {
         role: "user",
         content: codeBlock`
           Here is the relevant documentation:
-          ${relevantDocuments}
+          ${relevantDocuments || '(No relevant documents found.)'}
         `,
       },
       {
