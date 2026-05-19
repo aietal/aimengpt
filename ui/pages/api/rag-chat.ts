@@ -35,7 +35,9 @@ async function fetchAndFormatDocuments(
 
     const data = await response.json();
     const result =
-      typeof data.context === 'string'
+      typeof data._prepared?.context === 'string'
+        ? data._prepared.context
+        : typeof data.context === 'string'
         ? data.context
         : prepareRagContext(data).context;
 

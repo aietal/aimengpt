@@ -56,6 +56,7 @@ export default async function handler(
 
     res.status(200).json({
       ...results,
+      _prepared: preparedContext,
       ...preparedContext,
     });
   } catch (error) {
