@@ -3,6 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import {
   DEFAULT_RAG_RETRIEVAL_RESULTS,
   parsePositiveInteger,
+  parseRagContextCharLimit,
   prepareRagContext,
 } from '@/utils/server/rag-context';
 
@@ -34,6 +35,9 @@ export default async function handler(
       DEFAULT_RAG_RETRIEVAL_RESULTS,
       20,
     );
+    const contextCharLimit = parseRagContextCharLimit(
+      req.body.contextCharLimit ?? process.env.RAG_CONTEXT_CHAR_LIMIT,
+    );
 
     const embedder = new TransformersEmbeddingFunction();
 
@@ -48,7 +52,7 @@ export default async function handler(
       queryTexts: [query.trim()],
     });
 
-    const preparedContext = prepareRagContext(results);
+    const preparedContext = prepareRagContext(results, contextCharLimit);
 
     res.status(200).json({
       ...results,

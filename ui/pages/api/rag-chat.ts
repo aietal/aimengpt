@@ -16,10 +16,14 @@ export const config = {
 };
 
 // Function to fetch and format documents
-async function fetchAndFormatDocuments(lastMessageContent: string) {
+async function fetchAndFormatDocuments(
+  lastMessageContent: string,
+  requestOrigin: string,
+) {
   try {
     console.log('fetching documents');
-    const response = await fetch('http://localhost:3000/api/fetch-documents', {
+    const fetchDocumentsUrl = new URL('/api/fetch-documents', requestOrigin);
+    const response = await fetch(fetchDocumentsUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ input: lastMessageContent }),
@@ -40,7 +44,7 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     return result;
   } catch (error) {
     console.error('Error fetching and formatting documents:', error);
-    throw error; // You may want to throw a more specific error object here
+    return 'No matching uploaded-document context was found for this question.';
   }
 }
 
@@ -83,6 +87,7 @@ const handler = async (req: Request): Promise<Response> => {
 
     const relevantDocuments = await fetchAndFormatDocuments(
       lastMessage.content,
+      new URL(req.url).origin,
     );
 
     let temperatureToUse = temperature;

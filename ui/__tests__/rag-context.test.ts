@@ -2,6 +2,7 @@ import {
   DEFAULT_RAG_CONTEXT_CHAR_LIMIT,
   formatRagSource,
   parsePositiveInteger,
+  parseRagContextCharLimit,
   prepareRagContext,
 } from '@/utils/server/rag-context';
 
@@ -79,5 +80,13 @@ describe('RAG context preparation', () => {
     expect(parsePositiveInteger(100, 8, 20)).toBe(20);
     expect(parsePositiveInteger('bad', 8, 20)).toBe(8);
     expect(parsePositiveInteger(0, 8, 20)).toBe(8);
+  });
+
+  it('parses the configurable RAG context character budget', () => {
+    expect(parseRagContextCharLimit('16000')).toBe(16000);
+    expect(parseRagContextCharLimit('bad')).toBe(
+      DEFAULT_RAG_CONTEXT_CHAR_LIMIT,
+    );
+    expect(parseRagContextCharLimit(100000)).toBe(50000);
   });
 });

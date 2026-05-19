@@ -18,6 +18,7 @@ export type PreparedRagContext = {
 
 export const DEFAULT_RAG_RETRIEVAL_RESULTS = 8;
 export const DEFAULT_RAG_CONTEXT_CHAR_LIMIT = 12000;
+export const MAX_RAG_CONTEXT_CHAR_LIMIT = 50000;
 
 const normalizeWhitespace = (value: string) =>
   value.replace(/\s+/g, ' ').trim();
@@ -54,6 +55,13 @@ export const parsePositiveInteger = (
 
   return Math.min(Math.floor(parsed), max);
 };
+
+export const parseRagContextCharLimit = (value: unknown) =>
+  parsePositiveInteger(
+    value,
+    DEFAULT_RAG_CONTEXT_CHAR_LIMIT,
+    MAX_RAG_CONTEXT_CHAR_LIMIT,
+  );
 
 export const formatRagSource = (
   document: string,
