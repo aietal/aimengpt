@@ -3,10 +3,17 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { ChromaClient, TransformersEmbeddingFunction } from 'chromadb';
 import { IncomingForm } from 'formidable';
 import { PDFLoader } from 'langchain/document_loaders/fs/pdf';
-import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
-
+import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter';
 import path from 'path';
-import { v4 as uuidv4 } from 'uuid';
+
+import {
+  buildRagMetadata,
+  detectScientificSection,
+  parseSemanticScholarReferences,
+  SCIENTIFIC_TEXT_SEPARATORS,
+  semanticScholarReferenceToText,
+  type ScientificReference,
+} from '@/utils/server/scientific-rag';
 
 export const config = {
   api: {
@@ -29,25 +36,36 @@ export default async function handler(
         return res.status(400).json({ error: 'Failed to upload file' });
       }
 
+      const pdfFile = Array.isArray(files.pdf) ? files.pdf[0] : files.pdf;
+      const references = parseSemanticScholarReferences(fields.references);
+
+      if (!pdfFile?.filepath && references.length === 0) {
+        return res.status(400).json({
+          error: 'Upload a PDF or provide Semantic Scholar references',
+        });
+      }
+
       const client = new ChromaClient({
         path: process.env.CHROMA_PATH || 'http://chroma-server:8000',
       });
 
-      const loader = new PDFLoader(files.pdf[0].filepath);
+      const originalDocs = [];
 
-      const originalDocs = await loader.load();
+      if (pdfFile?.filepath) {
+        const loader = new PDFLoader(pdfFile.filepath);
+        originalDocs.push(...(await loader.load()));
+      }
 
-      console.log(JSON.stringify(originalDocs));
-
+      originalDocs.push(...semanticScholarReferencesToDocuments(references));
 
       const splitter = new RecursiveCharacterTextSplitter({
-        chunkSize: 500,
-        chunkOverlap: 100,
-      });      
+        chunkSize: 700,
+        chunkOverlap: 120,
+        separators: SCIENTIFIC_TEXT_SEPARATORS,
+      });
 
       const docs = await splitter.splitDocuments(originalDocs);
- 
-      // Process the documents and perform other logic
+
       const { ids, metadatas, documentContents } = processDocuments(docs);
 
       const embedder = new TransformersEmbeddingFunction();
@@ -65,6 +83,7 @@ export default async function handler(
       res.status(200).json({
         message: 'Documents processed successfully',
         documentCount: ids.length,
+        semanticScholarReferenceCount: references.length,
       });
     });
   } catch (error) {
@@ -75,30 +94,53 @@ export default async function handler(
   }
 }
 
-function processDocuments(docs: any) {
+function semanticScholarReferencesToDocuments(references: ScientificReference[]) {
+  return references.map((reference) => ({
+    pageContent: semanticScholarReferenceToText(reference),
+    metadata: {
+      sourceType: 'semantic-scholar',
+      source: reference.url || reference.paperId || reference.title,
+      title: reference.title,
+      paperId: reference.paperId,
+      url: reference.url,
+      year: reference.year,
+      loc: { pageNumber: 'ref' },
+    },
+  }));
+}
+
+function processDocuments(docs: any[]) {
   const ids = [];
   const metadatas = [];
   const documentContents = [];
+  const pageChunkCounts = new Map<string, number>();
 
   for (const document of docs) {
-    // Generate an ID for each document, or use some existing unique identifier
-    const id = uuidv4();
-    ids.push(id);
+    const sourceType = document.metadata.sourceType || 'upload';
+    const fallbackTitle = document.metadata.source
+      ? path.basename(document.metadata.source)
+      : 'Semantic Scholar reference';
+    const titleFromMetadata = document.metadata.pdf?.info?.Title;
+    const title = titleFromMetadata || document.metadata.title || fallbackTitle;
+    const page = document.metadata.loc?.pageNumber || document.metadata.page || 'ref';
+    const pageChunkKey = `${sourceType}:${title}:${page}`;
+    const chunkIndex = pageChunkCounts.get(pageChunkKey) || 0;
+    pageChunkCounts.set(pageChunkKey, chunkIndex + 1);
 
-    const fallbackTitle = path.basename(document.metadata.source);
-    const titleFromMetadata = document.metadata.pdf.info.Title;
+    const metadata = buildRagMetadata({
+      title,
+      page,
+      source: document.metadata.source,
+      sourceType,
+      section: detectScientificSection(document.pageContent),
+      chunkIndex,
+      paperId: document.metadata.paperId,
+      url: document.metadata.url,
+      year: document.metadata.year,
+    });
 
-    const title = titleFromMetadata && titleFromMetadata.length > 0 ? titleFromMetadata : fallbackTitle;
-
-  
-    const metadata = {
-      title: title,
-      page: document.metadata.loc.pageNumber, // Define this function to extract chapter info
-      source: document.metadata.source, // Define this function to extract verse info
-    };
+    ids.push(String(metadata.citationKey));
     metadatas.push(metadata);
-
-    // Add the page content to the documents array
     documentContents.push(document.pageContent);
   }
 
