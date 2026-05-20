@@ -1,6 +1,7 @@
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE } from '@/utils/app/const';
 import { OpenAIError, OpenAIStream } from '@/utils/server';
-import { codeBlock, oneLine } from 'common-tags'
+import { formatRetrievedDocuments } from '@/utils/server/scientific-rag';
+import { codeBlock, oneLine } from 'common-tags';
 
 import { ChatBody, Message } from '@/types/chat';
 
@@ -14,41 +15,28 @@ export const config = {
   runtime: 'edge',
 };
 
-// Function to fetch and format documents
-async function fetchAndFormatDocuments(lastMessageContent: string) {
+async function fetchAndFormatDocuments(lastMessageContent: string, req: Request) {
   try {
-    console.log("fetching documents")
-    const response = await fetch('http://localhost:3000/api/fetch-documents', {
+    const url = new URL('/api/fetch-documents', req.url);
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: lastMessageContent }),
+      body: JSON.stringify({ input: lastMessageContent, nResults: 6 }),
     });
-    
+
     if (!response.ok) {
       throw new Error(`Error fetching documents: ${response.statusText}`);
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
-
-    console.log(result);
-
-    return result;
-
+    return formatRetrievedDocuments(data);
   } catch (error) {
     console.error('Error fetching and formatting documents:', error);
-    throw error; // You may want to throw a more specific error object here
+    return 'No relevant documents were retrieved.';
   }
 }
 
-
-
-
-
 const handler = async (req: Request): Promise<Response> => {
-
   try {
     const { model, messages, key, prompt, temperature } =
       (await req.json()) as ChatBody;
@@ -62,87 +50,79 @@ const handler = async (req: Request): Promise<Response> => {
 
     let promptToSend = codeBlock`
     ${oneLine`
-      You are a very enthusiastic AI assistant  who loves
-      to help people! Given the following information from
-      relevant documentation, answer the user's question using
-      only that information, outputted in markdown format.
+      You are a careful scientific research assistant. Given the following
+      retrieved document context, answer the user's question using only that
+      context and output markdown.
     `}
 
     ${oneLine`
-      If you are unsure
-      and the answer is not explicitly written in the documentation, say
-      "Sorry, I don't know how to help with that."
+      Every factual claim that depends on retrieved context must cite the exact
+      bracketed citation key, for example [doc:paper-title:p3:c1] or
+      [scholar:paper-id:ref:c0]. Prefer lower-distance sources when multiple
+      chunks contain similar information.
     `}
-    
+
     ${oneLine`
-      Always include citations from the documentation.
+      If the answer is not explicitly supported by the retrieved context, say
+      "Sorry, I don't know how to help with that from the available documents."
     `}
   `;
 
     if (!promptToSend) {
-      promptToSend = DEFAULT_SYSTEM_PROMPT;
+      promptToSend = prompt || DEFAULT_SYSTEM_PROMPT;
     }
 
     const lastMessage = messages[messages.length - 1];
+    const relevantDocuments = await fetchAndFormatDocuments(lastMessage.content, req);
 
-    const relevantDocuments = await fetchAndFormatDocuments(lastMessage.content);
-    
     let temperatureToUse = temperature;
     if (temperatureToUse == null) {
       temperatureToUse = DEFAULT_TEMPERATURE;
     }
 
     const prompt_tokens = encoding.encode(promptToSend);
-
     let tokenCount = prompt_tokens.length;
     let messagesToSend: Message[] = [];
 
-
     encoding.free();
 
-    console.log(model, promptToSend, temperatureToUse, key, messagesToSend);
-
-  
-  messagesToSend = [
+    messagesToSend = [
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
-          Here is the relevant documentation:
+          Here is the retrieved scientific context:
           ${relevantDocuments}
         `,
       },
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
           ${oneLine`
-            Answer my next question using only the above documentation.
-            You must also follow the below rules when answering:
+            Answer my next question using only the context above.
+            Follow these rules:
           `}
           ${oneLine`
-            - Do not make up answers that are not provided in the documentation.
+            - Do not invent answers that are not supported by the retrieved context.
           `}
           ${oneLine`
-            - If you are unsure and the answer is not explicitly written
-            in the documentation context, say
-            "Sorry, I don't know how to help with that."
+            - Cite factual claims with the exact bracketed citation keys shown in the context.
           `}
           ${oneLine`
-            - Prefer splitting your response into multiple paragraphs.
+            - If no relevant context is available, say you do not know from the available documents.
           `}
           ${oneLine`
-            - Output as markdown with citations based on the documentation.
+            - Prefer concise markdown with direct citations.
           `}
         `,
       },
       {
-        role: "user",
+        role: 'user',
         content: codeBlock`
           Here is my question:
           ${oneLine`${lastMessage.content}`}
       `,
       },
-    ]
-
+    ];
 
     const stream = await OpenAIStream(
       model,
