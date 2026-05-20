@@ -12,4 +12,13 @@ describe('resolveRagChatTemperature', () => {
     expect(resolveRagChatTemperature(undefined)).toBe(DEFAULT_TEMPERATURE);
     expect(resolveRagChatTemperature(null)).toBe(DEFAULT_TEMPERATURE);
   });
+
+  it('falls back to the default temperature when the value is invalid', () => {
+    expect(resolveRagChatTemperature(Number.NaN)).toBe(DEFAULT_TEMPERATURE);
+    expect(resolveRagChatTemperature(Number.POSITIVE_INFINITY)).toBe(
+      DEFAULT_TEMPERATURE,
+    );
+    expect(resolveRagChatTemperature(-0.1)).toBe(DEFAULT_TEMPERATURE);
+    expect(resolveRagChatTemperature(2.1)).toBe(DEFAULT_TEMPERATURE);
+  });
 });
