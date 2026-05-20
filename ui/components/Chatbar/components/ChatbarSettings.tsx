@@ -12,6 +12,7 @@ import { Key } from '../../Settings/Key';
 import { SidebarButton } from '../../Sidebar/SidebarButton';
 import ChatbarContext from '../Chatbar.context';
 import { ClearConversations } from './ClearConversations';
+import { ClearUploadedDocuments } from './ClearUploadedDocuments';
 import { PluginKeys } from './PluginKeys';
 
 export const ChatbarSettings = () => {
@@ -43,6 +44,8 @@ export const ChatbarSettings = () => {
       ) : null}
 
       <Import onImport={handleImportConversations} />
+
+      <ClearUploadedDocuments />
 
       {/* <SidebarButton
         text={t('Export data')}
