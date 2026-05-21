@@ -4,6 +4,7 @@ import { ChromaClient, TransformersEmbeddingFunction } from 'chromadb';
 import { IncomingForm } from 'formidable';
 import { PDFLoader } from 'langchain/document_loaders/fs/pdf';
 import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
+import { detectSection, generateCitationKey, SCIENTIFIC_SEPARATORS } from '@/utils/server/scientific-rag';
 
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -37,12 +38,10 @@ export default async function handler(
 
       const originalDocs = await loader.load();
 
-      console.log(JSON.stringify(originalDocs));
-
-
       const splitter = new RecursiveCharacterTextSplitter({
-        chunkSize: 500,
-        chunkOverlap: 100,
+        chunkSize: 600,
+        chunkOverlap: 120,
+        separators: SCIENTIFIC_SEPARATORS,
       });      
 
       const docs = await splitter.splitDocuments(originalDocs);
@@ -79,26 +78,31 @@ function processDocuments(docs: any) {
   const ids = [];
   const metadatas = [];
   const documentContents = [];
+  let currentSection = 'INTRODUCTION';
 
-  for (const document of docs) {
-    // Generate an ID for each document, or use some existing unique identifier
+  for (let i = 0; i < docs.length; i++) {
+    const document = docs[i];
     const id = uuidv4();
     ids.push(id);
 
     const fallbackTitle = path.basename(document.metadata.source);
-    const titleFromMetadata = document.metadata.pdf.info.Title;
+    const titleFromMetadata = document.metadata.pdf?.info?.Title;
 
     const title = titleFromMetadata && titleFromMetadata.length > 0 ? titleFromMetadata : fallbackTitle;
 
+    currentSection = detectSection(document.pageContent, currentSection);
   
     const metadata = {
       title: title,
-      page: document.metadata.loc.pageNumber, // Define this function to extract chapter info
-      source: document.metadata.source, // Define this function to extract verse info
+      page: document.metadata.loc?.pageNumber || 0,
+      source: document.metadata.source,
+      section: currentSection,
+      citationKey: '',
     };
-    metadatas.push(metadata);
 
-    // Add the page content to the documents array
+    metadata.citationKey = generateCitationKey(metadata, i);
+
+    metadatas.push(metadata);
     documentContents.push(document.pageContent);
   }
 
