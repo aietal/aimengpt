@@ -1,6 +1,7 @@
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE } from '@/utils/app/const';
 import { OpenAIError, OpenAIStream } from '@/utils/server';
 import { codeBlock, oneLine } from 'common-tags'
+import { formatScientificContext } from '@/utils/server/scientific-rag';
 
 import { ChatBody, Message } from '@/types/chat';
 
@@ -29,9 +30,14 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
+    
+    // Chroma returns data.metadatas[0] and data.documents[0]
+    // and data.distances[0] if available
+    const result = formatScientificContext(
+      data.documents[0], 
+      data.metadatas[0], 
+      data.distances ? data.distances[0] : undefined
+    );
 
     console.log(result);
 
@@ -39,7 +45,7 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
 
   } catch (error) {
     console.error('Error fetching and formatting documents:', error);
-    throw error; // You may want to throw a more specific error object here
+    throw error;
   }
 }
 
@@ -62,20 +68,19 @@ const handler = async (req: Request): Promise<Response> => {
 
     let promptToSend = codeBlock`
     ${oneLine`
-      You are a very enthusiastic AI assistant  who loves
-      to help people! Given the following information from
-      relevant documentation, answer the user's question using
-      only that information, outputted in markdown format.
+      You are a specialized Scientific Research Assistant. Given the following 
+      excerpts from scientific papers, your goal is to answer the user's question 
+      accurately and with rigorous citations.
     `}
 
     ${oneLine`
-      If you are unsure
-      and the answer is not explicitly written in the documentation, say
-      "Sorry, I don't know how to help with that."
+      Use only the provided context. If the answer is not in the context, say 
+      "I'm sorry, the provided research documents do not contain enough information to answer this question."
     `}
     
     ${oneLine`
-      Always include citations from the documentation.
+      CRITICAL: You must cite every factual claim using the citation keys provided in the context 
+      (e.g., [[DocName:p1:c2]]). Place citations immediately after the claim they support.
     `}
   `;
 
