@@ -1,5 +1,9 @@
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE } from '@/utils/app/const';
 import { OpenAIError, OpenAIStream } from '@/utils/server';
+import {
+  ScientificRetrievedSource,
+  formatSourcesForPrompt,
+} from '@/utils/server/scientific-rag';
 import { codeBlock, oneLine } from 'common-tags'
 
 import { ChatBody, Message } from '@/types/chat';
@@ -17,11 +21,10 @@ export const config = {
 // Function to fetch and format documents
 async function fetchAndFormatDocuments(lastMessageContent: string) {
   try {
-    console.log("fetching documents")
     const response = await fetch('http://localhost:3000/api/fetch-documents', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: lastMessageContent }),
+      body: JSON.stringify({ input: lastMessageContent, nResults: 6 }),
     });
     
     if (!response.ok) {
@@ -29,13 +32,12 @@ async function fetchAndFormatDocuments(lastMessageContent: string) {
     }
 
     const data = await response.json();
-    const result = data.metadatas[0].map((metadata: any, index: number) => {
-      return `Source ${index + 1}) Title: ${metadata.title}, Page: ${metadata.page}, Content: ${data.documents[0][index]}\n`;
-    }).join('');
 
-    console.log(result);
+    if (Array.isArray(data.sources)) {
+      return formatSourcesForPrompt(data.sources as ScientificRetrievedSource[]);
+    }
 
-    return result;
+    return data.promptContext ?? 'No matching sources were retrieved.';
 
   } catch (error) {
     console.error('Error fetching and formatting documents:', error);
@@ -64,8 +66,9 @@ const handler = async (req: Request): Promise<Response> => {
     ${oneLine`
       You are a very enthusiastic AI assistant  who loves
       to help people! Given the following information from
-      relevant documentation, answer the user's question using
-      only that information, outputted in markdown format.
+      relevant scientific documentation, answer the user's
+      question using only that information, outputted in
+      markdown format.
     `}
 
     ${oneLine`
@@ -75,7 +78,8 @@ const handler = async (req: Request): Promise<Response> => {
     `}
     
     ${oneLine`
-      Always include citations from the documentation.
+      Every factual claim must include one or more citation
+      keys in square brackets exactly as provided in the sources.
     `}
   `;
 
@@ -130,7 +134,10 @@ const handler = async (req: Request): Promise<Response> => {
             - Prefer splitting your response into multiple paragraphs.
           `}
           ${oneLine`
-            - Output as markdown with citations based on the documentation.
+            - Output as markdown with citation keys from the source list.
+          `}
+          ${oneLine`
+            - Prefer lower-distance sources when sources disagree.
           `}
         `,
       },
