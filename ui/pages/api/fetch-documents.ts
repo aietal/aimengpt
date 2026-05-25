@@ -1,25 +1,66 @@
-import type { NextApiRequest, NextApiResponse } from "next";
-import { ChromaClient, TransformersEmbeddingFunction } from "chromadb";
+import type { NextApiRequest, NextApiResponse } from 'next';
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+import {
+  buildEvidencePayload,
+  buildResearchQueries,
+  parseBoundedInteger,
+} from '@/utils/server/research-rag';
+
+import { ChromaClient, TransformersEmbeddingFunction } from 'chromadb';
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse,
+) {
   try {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+
     const client = new ChromaClient({
-      path: "http://chroma-server:8000",
+      path: process.env.CHROMA_PATH || 'http://chroma-server:8000',
     });
 
-    const query = req.body.input;
+    const query =
+      typeof req.body.input === 'string' ? req.body.input.trim() : '';
+
+    if (!query) {
+      return res.status(400).json({ error: 'Missing retrieval query' });
+    }
+
+    const nResults = parseBoundedInteger(req.body.nResults, 8, 16);
+    const maxEvidenceChars = parseBoundedInteger(
+      req.body.maxEvidenceChars,
+      12000,
+      30000,
+    );
+    const queryTexts = buildResearchQueries(query);
 
     const embedder = new TransformersEmbeddingFunction();
 
-    const collection = await client.getOrCreateCollection({ name: "default-collection", embeddingFunction: embedder });
+    const collection = await client.getOrCreateCollection({
+      name: 'default-collection',
+      embeddingFunction: embedder,
+    });
 
-  // query the collection
-  const results = await collection.query({
-      nResults: 4, 
-      queryTexts: [query]
-  }) 
+    // Query deterministic research-focused variants, then fuse the result sets.
+    const results = await collection.query({
+      nResults,
+      queryTexts,
+      include: ['documents', 'metadatas', 'distances'] as any,
+    });
 
-    res.status(200).json(results);
+    const evidence = buildEvidencePayload(results, {
+      maxEvidenceChars,
+      maxResults: nResults,
+    });
+
+    res.status(200).json({
+      ...results,
+      queryTexts,
+      ...evidence,
+    });
   } catch (error) {
     if (error instanceof Error) {
       console.error('Error message:', error.message);
