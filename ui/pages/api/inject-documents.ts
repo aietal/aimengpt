@@ -1,9 +1,16 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 
+import {
+  type LoadedDocument,
+  type PrimitiveMetadata,
+  SCIENTIFIC_SEPARATORS,
+  buildChunkMetadata,
+} from '@/utils/server/scientific-rag';
+
 import { ChromaClient, TransformersEmbeddingFunction } from 'chromadb';
 import { IncomingForm } from 'formidable';
 import { PDFLoader } from 'langchain/document_loaders/fs/pdf';
-import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
+import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter';
 
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -20,35 +27,46 @@ export default async function handler(
 ) {
   try {
     if (req.method !== 'POST') {
-      return res.status(405).end();
+      res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'Method not allowed' });
     }
 
     const form = new IncomingForm();
-    form.parse(req, async (err, fields, files) => {
+    form.parse(req, async (err, _fields, files) => {
       if (err) {
         return res.status(400).json({ error: 'Failed to upload file' });
       }
+
+      const pdfFile = Array.isArray(files.pdf) ? files.pdf[0] : files.pdf;
+
+      if (!pdfFile?.filepath) {
+        return res.status(400).json({ error: 'Missing PDF upload' });
+      }
+
+      const fallbackSource =
+        pdfFile.originalFilename ?? path.basename(pdfFile.filepath);
 
       const client = new ChromaClient({
         path: process.env.CHROMA_PATH || 'http://chroma-server:8000',
       });
 
-      const loader = new PDFLoader(files.pdf[0].filepath);
-
+      const loader = new PDFLoader(pdfFile.filepath);
       const originalDocs = await loader.load();
 
-      console.log(JSON.stringify(originalDocs));
-
-
+      // Section-aware splitter: tries scientific headings before falling back
+      // to paragraph and sentence breaks.
       const splitter = new RecursiveCharacterTextSplitter({
-        chunkSize: 500,
-        chunkOverlap: 100,
-      });      
+        chunkSize: 900,
+        chunkOverlap: 180,
+        separators: SCIENTIFIC_SEPARATORS,
+      });
 
       const docs = await splitter.splitDocuments(originalDocs);
- 
-      // Process the documents and perform other logic
-      const { ids, metadatas, documentContents } = processDocuments(docs);
+
+      const { ids, metadatas, documentContents } = processDocuments(
+        docs,
+        fallbackSource,
+      );
 
       const embedder = new TransformersEmbeddingFunction();
       const collection = await client.getOrCreateCollection({
@@ -75,30 +93,46 @@ export default async function handler(
   }
 }
 
-function processDocuments(docs: any) {
-  const ids = [];
-  const metadatas = [];
-  const documentContents = [];
+function processDocuments(docs: LoadedDocument[], fallbackSource: string) {
+  const ids: string[] = [];
+  const metadatas: PrimitiveMetadata[] = [];
+  const documentContents: string[] = [];
 
-  for (const document of docs) {
-    // Generate an ID for each document, or use some existing unique identifier
+  // Track how many chunks have been produced for each (source, page) pair so
+  // that citation keys are unique within a page.
+  const pageChunkCounts = new Map<string, number>();
+
+  for (let index = 0; index < docs.length; index++) {
+    const document = docs[index];
     const id = uuidv4();
     ids.push(id);
 
-    const fallbackTitle = path.basename(document.metadata.source);
-    const titleFromMetadata = document.metadata.pdf.info.Title;
+    const source =
+      typeof document.metadata === 'object' &&
+      document.metadata !== null &&
+      'source' in document.metadata &&
+      typeof (document.metadata as Record<string, unknown>).source === 'string'
+        ? (document.metadata as Record<string, unknown>).source as string
+        : fallbackSource;
 
-    const title = titleFromMetadata && titleFromMetadata.length > 0 ? titleFromMetadata : fallbackTitle;
+    const page =
+      typeof document.metadata === 'object' &&
+      document.metadata !== null &&
+      'loc' in document.metadata &&
+      typeof (document.metadata as Record<string, unknown>).loc === 'object' &&
+      (document.metadata as Record<string, unknown>).loc !== null &&
+      'pageNumber' in ((document.metadata as Record<string, unknown>).loc as Record<string, unknown>)
+        ? ((document.metadata as Record<string, unknown>).loc as Record<string, unknown>).pageNumber
+        : 'unknown';
 
-  
-    const metadata = {
-      title: title,
-      page: document.metadata.loc.pageNumber, // Define this function to extract chapter info
-      source: document.metadata.source, // Define this function to extract verse info
-    };
-    metadatas.push(metadata);
+    const pageKey = `${source}:${page}`;
+    const pageChunkIndex = pageChunkCounts.get(pageKey) ?? 0;
+    pageChunkCounts.set(pageKey, pageChunkIndex + 1);
 
-    // Add the page content to the documents array
+    metadatas.push(
+      buildChunkMetadata(document, fallbackSource, index, pageChunkIndex),
+    );
+
     documentContents.push(document.pageContent);
   }
 
